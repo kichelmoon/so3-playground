@@ -1,6 +1,7 @@
 import numpy as np
 
-# Lie-Algebra Abbildungen
+_SYM_BRANCH_ANGLE = np.pi / 2
+
 def hat(w: np.ndarray) -> np.ndarray:
     w = np.asarray(w, dtype=float)
     if w.shape[-1] != 3:
@@ -32,3 +33,39 @@ def exp(w: np.ndarray) -> np.ndarray:
     B = 0.5 * np.sinc(theta / (2 * np.pi)) ** 2
     W = hat(w)
     return np.eye(3) + A * W + B * (W @ W)
+
+
+def log(R: np.ndarray) -> np.ndarray:
+    R = np.asarray(R, dtype=float)
+    if R.shape[-2:] != (3, 3):
+        raise ValueError(f"log erwartet 3x3-Matrizen, nicht {R.shape}")
+
+    batch_shape = R.shape[:-2]
+    Rf = R.reshape(-1, 3, 3)
+
+    v = vee(Rf)
+    sin_t = np.linalg.norm(v, axis=-1)
+    cos_t = np.clip((np.trace(Rf, axis1=-2, axis2=-1) - 1.0) / 2.0, -1.0, 1.0)
+    theta = np.arctan2(sin_t, cos_t)
+
+    out = np.empty((Rf.shape[0], 3))
+
+    small = theta <= _SYM_BRANCH_ANGLE
+    if np.any(small):
+        factor = 1.0 / np.sinc(theta[small] / np.pi)
+        out[small] = factor[:, None] * v[small]
+
+    large = ~small
+    if np.any(large):
+        Rl, vl = Rf[large], v[large]
+        ct, th = cos_t[large], theta[large]
+        S = 0.5 * (Rl + np.swapaxes(Rl, -1, -2))
+        aaT = (S - ct[:, None, None] * np.eye(3)) / (1.0 - ct)[:, None, None]
+        j = np.argmax(np.diagonal(aaT, axis1=-2, axis2=-1), axis=-1)
+        idx = np.arange(len(j))
+        a = aaT[idx, :, j] / np.sqrt(aaT[idx, j, j])[:, None]
+        a /= np.linalg.norm(a, axis=-1, keepdims=True)
+        sign = np.where(np.einsum("ij,ij->i", a, vl) < 0.0, -1.0, 1.0)
+        out[large] = (sign * th)[:, None] * a
+
+    return out.reshape(batch_shape + (3,))
